@@ -1378,11 +1378,10 @@ impl GameState {
                         player.trail_start_point = Some(boundary_point.clone());
                         player.trail.push(boundary_point);
                         player.trail.push(current_point);
-                    } else if let Some(last) = player.trail.last() {
-                        if current_point.distance_to(last) > TRAIL_POINT_DISTANCE {
+                    } else if let Some(last) = player.trail.last()
+                        && current_point.distance_to(last) > TRAIL_POINT_DISTANCE {
                             player.trail.push(current_point);
                         }
-                    }
                 }
             }
         }
@@ -1506,11 +1505,10 @@ impl GameState {
         }
 
         for id in &player_ids {
-            if let Some(player) = self.players.get(id) {
-                if player.territory >= WIN_TERRITORY_PERCENT {
+            if let Some(player) = self.players.get(id)
+                && player.territory >= WIN_TERRITORY_PERCENT {
                     return (Some(id.clone()), deaths);
                 }
-            }
         }
 
         (None, deaths)
@@ -1693,11 +1691,10 @@ async fn game_loop(game_state: GameStateArc, clients: Clients, client_states: Cl
                 id: pid.clone(),
                 reason,
             };
-            if let Ok(json) = serde_json::to_string(&msg) {
-                if let Some(tx) = clients.read().await.get(&pid) {
+            if let Ok(json) = serde_json::to_string(&msg)
+                && let Some(tx) = clients.read().await.get(&pid) {
                     let _ = tx.send(json);
                 }
-            }
         }
 
         if let Some(wid) = winner {
@@ -1722,7 +1719,7 @@ async fn game_loop(game_state: GameStateArc, clients: Clients, client_states: Cl
             .map(|(id, p)| (id.clone(), p.to_client_format()))
             .collect();
 
-        let is_full_state = frame_count % FULL_STATE_INTERVAL == 0;
+        let is_full_state = frame_count.is_multiple_of(FULL_STATE_INTERVAL);
 
         // Get current player IDs
         let current_player_ids: Vec<String> = client_players.keys().cloned().collect();
@@ -1777,7 +1774,7 @@ async fn game_loop(game_state: GameStateArc, clients: Clients, client_states: Cl
                         let dist = ((player.x - cx).powi(2) + (player.y - cy).powi(2)).sqrt();
                         if dist > DISTANT_PLAYER_THRESHOLD {
                             // Only send distant player updates every N frames
-                            frame_count % DISTANT_PLAYER_UPDATE_INTERVAL == 0
+                            frame_count.is_multiple_of(DISTANT_PLAYER_UPDATE_INTERVAL)
                         } else {
                             true
                         }

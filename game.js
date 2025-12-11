@@ -700,7 +700,7 @@ class Game {
                             baseAngle: displayAngle + Math.PI
                         });
                         
-                        // Side sparks - left
+                        // Side sparks - left (symmetrical with right)
                         const leftX = state.x - Math.cos(displayAngle) * 15 + Math.cos(displayAngle + Math.PI/2) * 12;
                         const leftY = state.y - Math.sin(displayAngle) * 15 + Math.sin(displayAngle + Math.PI/2) * 12;
                         this.emitParticles(leftX, leftY, 1, {
@@ -709,10 +709,10 @@ class Game {
                             life: 15,
                             size: 4,
                             spread: 0.6,
-                            baseAngle: displayAngle + Math.PI/2 + Math.PI * 0.7
+                            baseAngle: displayAngle + Math.PI + Math.PI * 0.2
                         });
                         
-                        // Side sparks - right
+                        // Side sparks - right (symmetrical with left)
                         const rightX = state.x - Math.cos(displayAngle) * 15 + Math.cos(displayAngle - Math.PI/2) * 12;
                         const rightY = state.y - Math.sin(displayAngle) * 15 + Math.sin(displayAngle - Math.PI/2) * 12;
                         this.emitParticles(rightX, rightY, 1, {
@@ -721,7 +721,7 @@ class Game {
                             life: 15,
                             size: 4,
                             spread: 0.6,
-                            baseAngle: displayAngle - Math.PI/2 + Math.PI * 0.3
+                            baseAngle: displayAngle + Math.PI - Math.PI * 0.2
                         });
                     }
                 }
@@ -866,16 +866,39 @@ class Game {
         this.worldContainer.scale.set(scale);
         this.worldContainer.pivot.set(this.cameraX, this.cameraY);
         
-        // Render all players
+        // Calculate viewport bounds in world coordinates (with padding)
+        const viewportHalfWidth = (this.viewportSize / 2) * 1.2;
+        const viewportHalfHeight = (this.viewportSize / 2) * 1.2;
+        const viewMinX = this.cameraX - viewportHalfWidth;
+        const viewMaxX = this.cameraX + viewportHalfWidth;
+        const viewMinY = this.cameraY - viewportHalfHeight;
+        const viewMaxY = this.cameraY + viewportHalfHeight;
+        
+        // Render all players with viewport culling
         this.players.forEach((player, id) => {
-            this.renderTerritory(player, id);
-            this.renderWalls(player, id);
-            this.renderTrail(player, id, renderTime);
-            this.renderPlayer(player, id, renderTime);
+            // Check if player or their territory is potentially visible
+            const isVisible = this.isInViewport(player, viewMinX, viewMaxX, viewMinY, viewMaxY);
+            const isMe = id === this.playerId;
+            
+            // Always render self, cull others
+            if (isMe || isVisible) {
+                this.renderTerritory(player, id, viewMinX, viewMaxX, viewMinY, viewMaxY);
+                this.renderWalls(player, id, viewMinX, viewMaxX, viewMinY, viewMaxY);
+                this.renderTrail(player, id, renderTime);
+                this.renderPlayer(player, id, renderTime);
+            } else {
+                // Hide graphics for off-screen players
+                this.hidePlayerGraphics(id);
+            }
         });
         
-        // Render particles
+        // Render particles (only visible ones)
         for (const p of this.particles) {
+            if (p.x < viewMinX || p.x > viewMaxX || p.y < viewMinY || p.y > viewMaxY) {
+                p.graphic.visible = false;
+                continue;
+            }
+            p.graphic.visible = true;
             const alpha = p.life / p.maxLife;
             p.graphic.clear();
             p.graphic.circle(0, 0, p.size * (0.3 + alpha * 0.7));
@@ -888,7 +911,58 @@ class Game {
         this.renderMinimap(renderTime);
     }
     
-    renderTerritory(player, id) {
+    // Check if a player or their content is potentially in viewport
+    isInViewport(player, viewMinX, viewMaxX, viewMinY, viewMaxY) {
+        // Check player position
+        if (player.x >= viewMinX && player.x <= viewMaxX && 
+            player.y >= viewMinY && player.y <= viewMaxY) {
+            return true;
+        }
+        
+        // Check if any territory might be visible
+        if (player.territories) {
+            for (const territory of player.territories) {
+                for (const p of territory) {
+                    if (p.x >= viewMinX && p.x <= viewMaxX && 
+                        p.y >= viewMinY && p.y <= viewMaxY) {
+                        return true;
+                    }
+                }
+            }
+        }
+        
+        // Check trail
+        if (player.trail) {
+            for (const p of player.trail) {
+                if (p.x >= viewMinX && p.x <= viewMaxX && 
+                    p.y >= viewMinY && p.y <= viewMaxY) {
+                    return true;
+                }
+            }
+        }
+        
+        return false;
+    }
+    
+    // Hide all graphics for a player
+    hidePlayerGraphics(id) {
+        const territory = this.territoryGraphics.get(id);
+        if (territory) territory.clear();
+        
+        const walls = this.wallGraphics.get(id);
+        if (walls) walls.clear();
+        
+        const trail = this.trailGraphics.get(id);
+        if (trail) trail.clear();
+        
+        const player = this.playerGraphics.get(id);
+        if (player) player.visible = false;
+        
+        const nameText = this.playerNameTexts.get(id);
+        if (nameText) nameText.visible = false;
+    }
+    
+    renderTerritory(player, id, viewMinX, viewMaxX, viewMinY, viewMaxY) {
         let graphics = this.territoryGraphics.get(id);
         if (!graphics) {
             graphics = new PIXI.Graphics();
@@ -923,7 +997,7 @@ class Game {
         graphics.stroke({ width: strokeWidth, color: color, alpha: 1, join: 'round', cap: 'round' });
     }
     
-    renderWalls(player, id) {
+    renderWalls(player, id, viewMinX, viewMaxX, viewMinY, viewMaxY) {
         let graphics = this.wallGraphics.get(id);
         if (!graphics) {
             graphics = new PIXI.Graphics();
@@ -1026,6 +1100,9 @@ class Game {
             this.playerGraphics.set(id, graphics);
         }
         
+        // Make sure graphics are visible (may have been hidden by viewport culling)
+        graphics.visible = true;
+        
         let nameText = this.playerNameTexts.get(id);
         if (!nameText) {
             nameText = new PIXI.Text({
@@ -1041,6 +1118,9 @@ class Game {
             this.playersContainer.addChild(nameText);
             this.playerNameTexts.set(id, nameText);
         }
+        
+        // Make sure name is visible
+        nameText.visible = true;
         
         const buffer = this.stateBuffers.get(id);
         const state = buffer ? buffer.getInterpolatedState(renderTime) : null;

@@ -2,9 +2,9 @@
 
 > *"In a world where pixels are power, only the most ruthless will survive."*
 
-A chaotic multiplayer territory conquest game where players battle to **DOMINATE THE ENTIRE ARENA**. Draw your trails, capture land, and crush your enemies by running them into your deadly trails. Last one standing wins... or be the first to claim 100% of the map! 🎮
+A chaotic multiplayer territory conquest game where players battle to **DOMINATE THE ENTIRE ARENA**. Draw your trails, capture land, and eliminate enemies by running into their exposed trails. Last one standing wins... or be the first to claim 100% of the map! 🎮
 
-⚠️ **Disclaimer**: AI-assisted toy project (Copilot/Claude) with manual review. Expect bugs! 
+⚠️ **Disclaimer**: This is a toy project created primarily to test AI coding capabilities (built with assistance from GitHub Copilot / Claude Sonnet / Opus 4.5) with manual curation. Expect bugs, balance issues, and the occasional server meltdown. But hey, that's part of the fun, right? 
 
 ## ✨ Features
 
@@ -73,7 +73,7 @@ Update the hostname in `k8s-deployment.yaml` to match your domain.
 ### 💡 Pro Tips
 
 - ☠️ Hitting your own trail = instant death. Don't be that person.
-- 🎯 Other players' trails are equally deadly. Use this to your advantage!
+- 🎯 Run into OTHER players' trails to eliminate them and steal their glory!
 - 🚀 Boost drains your territory - use it to escape... or to chase down prey
 - 🧱 Walls can trap enemies but cost precious wall budget
 - 📈 Bigger captures = more wall budget = more chaos potential

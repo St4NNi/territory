@@ -1,0 +1,13 @@
+[package]
+name = "territory_server"
+version = "0.3.3"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1.20", features = ["full"] }
+tokio-tungstenite = "0.28"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+futures-util = "0.3"
+rand = "0.9.2"
+url = "2.3"

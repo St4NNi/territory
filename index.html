@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>TERRITORY</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Exo+2:wght@300;400;600;800;900&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/8.6.6/pixi.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        html, body {
+            font-family: 'Exo 2', sans-serif;
+            overflow: hidden;
+            background: #050510;
+            color: #fff;
+            height: 100%;
+            width: 100%;
+            position: fixed;
+            touch-action: none;
+        }
+
+        #gameContainer {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #gameContainer canvas {
+            touch-action: none;
+        }
+
+        .neon-text {
+            font-family: 'Black Ops One', cursive;
+            text-shadow: 
+                0 0 10px currentColor,
+                0 0 20px currentColor,
+                0 0 40px currentColor;
+            letter-spacing: 4px;
+        }
+
+        .glass-panel {
+            background: rgba(10, 10, 30, 0.9);
+            backdrop-filter: blur(15px);
+            border: 2px solid rgba(0, 255, 255, 0.3);
+            box-shadow: 
+                0 0 30px rgba(0, 255, 255, 0.2),
+                inset 0 0 30px rgba(0, 255, 255, 0.05);
+        }
+
+        @keyframes pulse-glow {
+            0%, 100% { 
+                box-shadow: 0 0 30px rgba(0, 255, 255, 0.5),
+                           0 0 60px rgba(255, 0, 255, 0.3);
+            }
+            50% { 
+                box-shadow: 0 0 50px rgba(0, 255, 255, 0.7),
+                           0 0 100px rgba(255, 0, 255, 0.5);
+            }
+        }
+
+        .pulse-glow {
+            animation: pulse-glow 2s ease-in-out infinite;
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-10px); }
+        }
+
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            25% { transform: translateX(-5px); }
+            75% { transform: translateX(5px); }
+        }
+
+        #menuScreen {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            padding: 20px;
+            overflow-y: auto;
+        }
+
+        .menu-container {
+            max-width: 500px;
+            width: 100%;
+            padding: 40px 30px;
+            border-radius: 25px;
+            animation: float 3s ease-in-out infinite;
+            max-height: 90vh;
+            overflow-y: auto;
+        }
+
+        .title-container {
+            margin-bottom: 30px;
+            text-align: center;
+        }
+
+        .title-main {
+            font-size: clamp(36px, 10vw, 64px);
+            background: linear-gradient(45deg, #00ffff, #ff00ff, #00ffff);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            margin-bottom: 10px;
+        }
+
+        .title-sub {
+            font-size: clamp(14px, 4vw, 20px);
+            color: #00ffff;
+            letter-spacing: 6px;
+            font-weight: 300;
+        }
+
+        input {
+            width: 100%;
+            padding: 18px 25px;
+            margin-bottom: 20px;
+            background: rgba(0, 0, 0, 0.5);
+            border: 2px solid rgba(0, 255, 255, 0.4);
+            border-radius: 12px;
+            color: #fff;
+            font-size: clamp(18px, 5vw, 24px);
+            font-weight: 600;
+            text-align: center;
+            font-family: 'Exo 2', sans-serif;
+            transition: all 0.3s;
+        }
+
+        input:focus {
+            outline: none;
+            border-color: #00ffff;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.5);
+        }
+
+        input::placeholder {
+            color: rgba(255, 255, 255, 0.4);
+        }
+
+        button {
+            width: 100%;
+            padding: 20px;
+            background: linear-gradient(135deg, #00ffff 0%, #ff00ff 100%);
+            border: none;
+            border-radius: 12px;
+            color: #000;
+            font-size: clamp(20px, 5vw, 28px);
+            font-weight: 900;
+            cursor: pointer;
+            font-family: 'Black Ops One', cursive;
+            transition: all 0.3s;
+            letter-spacing: 2px;
+        }
+
+        button:hover {
+            transform: scale(1.03);
+            box-shadow: 0 5px 30px rgba(0, 255, 255, 0.5);
+        }
+
+        button:active {
+            transform: scale(0.98);
+        }
+
+        .button-secondary {
+            background: transparent;
+            border: 2px solid rgba(0, 255, 255, 0.5);
+            color: #00ffff;
+            margin-top: 12px;
+        }
+
+        .instructions {
+            margin-top: 30px;
+            padding-top: 20px;
+            border-top: 1px solid rgba(0, 255, 255, 0.2);
+        }
+
+        .instructions h3 {
+            font-size: clamp(16px, 4vw, 20px);
+            margin-bottom: 15px;
+            color: #00ffff;
+            font-weight: 800;
+            text-align: center;
+        }
+
+        .instruction-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 12px;
+            padding: 10px 15px;
+            background: rgba(0, 255, 255, 0.05);
+            border-radius: 8px;
+            font-size: clamp(12px, 3vw, 15px);
+        }
+
+        .instruction-icon {
+            color: #00ffff;
+            font-size: 18px;
+            margin-right: 12px;
+            flex-shrink: 0;
+        }
+
+        #gameScreen {
+            position: fixed;
+            inset: 0;
+            z-index: 50;
+            display: none;
+            pointer-events: none;
+        }
+
+        .hud {
+            position: absolute;
+            z-index: 60;
+            pointer-events: none;
+        }
+
+        .hud > * {
+            pointer-events: auto;
+        }
+
+        .score-panel {
+            top: 15px;
+            left: 15px;
+            padding: 15px 20px;
+            border-radius: 15px;
+            min-width: 150px;
+        }
+
+        .score-label {
+            font-size: clamp(10px, 2.5vw, 14px);
+            color: rgba(0, 255, 255, 0.8);
+            font-weight: 600;
+            letter-spacing: 2px;
+            margin-bottom: 5px;
+        }
+
+        .score-value {
+            font-size: clamp(28px, 8vw, 48px);
+            font-weight: 900;
+            background: linear-gradient(135deg, #00ffff, #ff00ff);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .wall-budget {
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px solid rgba(0, 255, 255, 0.2);
+        }
+
+        .wall-label {
+            font-size: clamp(9px, 2vw, 11px);
+            color: rgba(255, 200, 0, 0.8);
+            letter-spacing: 1px;
+        }
+
+        .wall-value {
+            font-size: clamp(16px, 4vw, 22px);
+            font-weight: 700;
+            color: #ffcc00;
+        }
+
+        .boost-indicator {
+            margin-top: 8px;
+            padding: 5px 10px;
+            background: rgba(255, 200, 0, 0.2);
+            border-radius: 5px;
+            font-size: 11px;
+            color: #ffcc00;
+            text-align: center;
+            opacity: 0.3;
+            transition: opacity 0.2s;
+        }
+
+        .leaderboard-panel {
+            top: 15px;
+            right: 15px;
+            padding: 15px;
+            border-radius: 15px;
+            min-width: 200px;
+            max-width: 280px;
+            max-height: 50vh;
+            overflow-y: auto;
+        }
+
+        @media (max-width: 600px) {
+            .leaderboard-panel {
+                display: none;
+            }
+        }
+
+        .leaderboard-title {
+            font-size: clamp(14px, 3vw, 18px);
+            margin-bottom: 12px;
+            font-weight: 800;
+            color: #00ffff;
+        }
+
+        .leaderboard-entry {
+            display: flex;
+            align-items: center;
+            padding: 8px 10px;
+            margin-bottom: 6px;
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .leaderboard-entry.me {
+            background: rgba(0, 255, 255, 0.15);
+            border-color: rgba(0, 255, 255, 0.4);
+        }
+
+        .leaderboard-rank {
+            font-size: 16px;
+            font-weight: 900;
+            margin-right: 10px;
+            min-width: 28px;
+            color: rgba(255, 255, 255, 0.5);
+        }
+
+        .leaderboard-rank.top3 {
+            background: linear-gradient(135deg, #ffd700, #ff8c00);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .leaderboard-color {
+            width: 20px;
+            height: 20px;
+            border-radius: 4px;
+            margin-right: 10px;
+        }
+
+        .leaderboard-name {
+            flex: 1;
+            font-size: 13px;
+            font-weight: 600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .leaderboard-kills {
+            font-size: 12px;
+            font-weight: 700;
+            color: #ff6666;
+            margin-left: 6px;
+            min-width: 20px;
+            text-align: center;
+        }
+
+        .leaderboard-kills::before {
+            content: '\2620 ';
+            font-size: 10px;
+        }
+
+        .leaderboard-score {
+            font-size: 14px;
+            font-weight: 900;
+            color: #00ffff;
+            margin-left: 8px;
+        }
+
+        #mobileControls {
+            display: none;
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            padding: 20px;
+            z-index: 70;
+            justify-content: space-between;
+            align-items: flex-end;
+            pointer-events: none;
+        }
+
+        .mobile-btn {
+            pointer-events: auto;
+            width: 80px;
+            height: 80px;
+            border-radius: 50%;
+            border: 3px solid rgba(255, 255, 255, 0.4);
+            background: rgba(0, 0, 0, 0.5);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            font-family: 'Exo 2', sans-serif;
+            font-weight: 700;
+            font-size: 11px;
+            color: white;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            transition: all 0.15s ease;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+
+        .mobile-btn-icon {
+            font-size: 28px;
+            margin-bottom: 2px;
+        }
+
+        .mobile-btn.boost-btn {
+            border-color: rgba(255, 180, 0, 0.6);
+            background: rgba(255, 180, 0, 0.15);
+        }
+
+        .mobile-btn.boost-btn.active {
+            background: rgba(255, 180, 0, 0.5);
+            border-color: #ffb400;
+            transform: scale(1.1);
+            box-shadow: 0 0 30px rgba(255, 180, 0, 0.6);
+        }
+
+        .mobile-btn.wall-btn {
+            border-color: rgba(0, 255, 255, 0.6);
+            background: rgba(0, 255, 255, 0.15);
+        }
+
+        .mobile-btn.wall-btn.active {
+            background: rgba(0, 255, 255, 0.5);
+            border-color: #00ffff;
+            transform: scale(1.1);
+            box-shadow: 0 0 30px rgba(0, 255, 255, 0.6);
+        }
+
+        @media (min-width: 769px) {
+            #mobileControls {
+                display: none !important;
+            }
+        }
+
+        @media (max-width: 480px) {
+            .mobile-btn {
+                width: 70px;
+                height: 70px;
+            }
+            .mobile-btn-icon {
+                font-size: 24px;
+            }
+            .mobile-btn {
+                font-size: 10px;
+            }
+        }
+
+        #winScreen, #deathScreen {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 200;
+            background: rgba(0, 0, 0, 0.9);
+            backdrop-filter: blur(10px);
+            padding: 20px;
+        }
+
+        .overlay-container {
+            text-align: center;
+            padding: 40px 25px;
+            border-radius: 25px;
+            max-width: 95vw;
+            width: 480px;
+        }
+
+        .win-title {
+            font-size: clamp(28px, 10vw, 64px);
+            margin-bottom: 20px;
+            background: linear-gradient(45deg, #00ffff, #ff00ff, #ffff00);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            animation: float 2s ease-in-out infinite;
+            line-height: 1.2;
+        }
+
+        .death-title {
+            font-size: clamp(24px, 8vw, 56px);
+            margin-bottom: 20px;
+            background: linear-gradient(45deg, #ff0000, #ff6600);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            animation: shake 0.5s ease-in-out;
+            line-height: 1.2;
+        }
+
+        .overlay-message {
+            font-size: clamp(14px, 4vw, 22px);
+            margin-bottom: 15px;
+            color: #fff;
+            font-weight: 600;
+        }
+
+        .death-reason {
+            font-size: clamp(13px, 3.5vw, 17px);
+            margin-bottom: 30px;
+            color: #ff6666;
+            line-height: 1.4;
+            padding: 0 10px;
+        }
+
+        .winner-name {
+            font-size: clamp(20px, 6vw, 34px);
+            margin-bottom: 30px;
+            color: #00ffff;
+            font-weight: 900;
+        }
+
+        .mobile-hint {
+            display: none;
+            font-size: 11px;
+            color: rgba(255, 255, 255, 0.5);
+            margin-top: 15px;
+            text-align: center;
+        }
+
+        @media (pointer: coarse) {
+            .mobile-hint {
+                display: block;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer"></div>
+
+    <div id="menuScreen">
+        <div class="menu-container glass-panel pulse-glow">
+            <div class="title-container">
+                <h1 class="title-main neon-text">TERRITORY</h1>
+                <p class="title-sub">DOMINATE THE ARENA</p>
+            </div>
+            
+            <input 
+                type="text" 
+                id="playerName" 
+                placeholder="ENTER NAME"
+                maxlength="12"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="off"
+            />
+            
+            <button id="startButton" class="pulse-glow">PLAY</button>
+
+            <div class="instructions">
+                <h3>HOW TO PLAY</h3>
+                <div class="instruction-item">
+                    <span class="instruction-icon">&#9654;</span>
+                    <span>Move mouse/finger to steer</span>
+                </div>
+                <div class="instruction-item">
+                    <span class="instruction-icon">&#9711;</span>
+                    <span>Left click / BOOST button = Speed up (drains territory)</span>
+                </div>
+                <div class="instruction-item">
+                    <span class="instruction-icon">&#9632;</span>
+                    <span>Right click / WALL button = Place walls</span>
+                </div>
+                <div class="instruction-item">
+                    <span class="instruction-icon">&#9733;</span>
+                    <span>Capture territory by making loops</span>
+                </div>
+                <div class="instruction-item">
+                    <span class="instruction-icon">&#9888;</span>
+                    <span>Don't let others hit your trail!</span>
+                </div>
+            </div>
+            
+            <p class="mobile-hint">Touch to steer. Use buttons for boost and walls.</p>
+        </div>
+    </div>
+
+    <div id="gameScreen">
+        <div class="hud score-panel glass-panel">
+            <div class="score-label">TERRITORY</div>
+            <div id="playerScore" class="score-value">0%</div>
+            <div class="wall-budget">
+                <div class="wall-label">WALL BUDGET</div>
+                <div id="wallBudget" class="wall-value">0px</div>
+            </div>
+            <div id="boostIndicator" class="boost-indicator">BOOST</div>
+        </div>
+
+        <div class="hud leaderboard-panel glass-panel">
+            <div class="leaderboard-title">LEADERBOARD</div>
+            <div id="leaderboardList"></div>
+        </div>
+
+        <div id="mobileControls">
+            <button id="boostButton" class="mobile-btn boost-btn">
+                <span class="mobile-btn-icon">&#9889;</span>
+                BOOST
+            </button>
+            <button id="wallButton" class="mobile-btn wall-btn">
+                <span class="mobile-btn-icon">&#9632;</span>
+                WALL
+            </button>
+        </div>
+    </div>
+
+    <div id="deathScreen">
+        <div class="overlay-container glass-panel">
+            <div class="death-title neon-text">ELIMI&shy;NATED</div>
+            <div class="overlay-message">You were destroyed</div>
+            <div id="deathReason" class="death-reason"></div>
+            <button id="respawnButton" class="pulse-glow">RESPAWN</button>
+            <button class="button-secondary" onclick="game.restartGame()">MENU</button>
+        </div>
+    </div>
+
+    <div id="winScreen">
+        <div class="overlay-container glass-panel pulse-glow">
+            <div class="win-title neon-text">VICTORY</div>
+            <div class="overlay-message">ARENA CHAMPION</div>
+            <div id="winnerName" class="winner-name"></div>
+            <button id="playAgainButton">PLAY AGAIN</button>
+        </div>
+    </div>
+
+    <script src="game.js"></script>
+</body>
+</html>

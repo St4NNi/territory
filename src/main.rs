@@ -69,7 +69,7 @@ impl Point {
         }
 
         let t = ((self.x - p1.x) * dx + (self.y - p1.y) * dy) / len_sq;
-        let t = t.max(0.0).min(1.0);
+        let t = t.clamp(0.0, 1.0);
 
         let closest = Point::new(p1.x + t * dx, p1.y + t * dy);
         self.distance_to(&closest)
@@ -183,7 +183,7 @@ fn find_closest_point_on_polygon(point: &Point, polygon: &[Point]) -> (usize, Po
         } else {
             ((point.x - p1.x) * dx + (point.y - p1.y) * dy) / len_sq
         };
-        let t = t.max(0.0).min(1.0);
+        let t = t.clamp(0.0, 1.0);
 
         let closest = Point::new(p1.x + t * dx, p1.y + t * dy);
         let dist = point.distance_to(&closest);
@@ -632,7 +632,7 @@ fn line_intersection_with_t(
     let t = (dx * d2y - dy * d2x) / cross;
     let u = (dx * d1y - dy * d1x) / cross;
 
-    if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
+    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
         Some((Point::new(p1.x + t * d1x, p1.y + t * d1y), t))
     } else {
         None
@@ -667,12 +667,8 @@ fn filter_wall_to_territory(wall: &[Point], territory: &[Point]) -> Vec<Point> {
         if point_in_polygon(point, territory) {
             current_segment.push(point.clone());
         } else {
-            if current_segment.len() >= 2 {
-                if result.is_empty() {
-                    result = current_segment.clone();
-                } else if current_segment.len() > result.len() {
-                    result = current_segment.clone();
-                }
+            if current_segment.len() >= 2 && current_segment.len() > result.len() {
+                result = current_segment.clone();
             }
             current_segment.clear();
         }
@@ -1191,7 +1187,7 @@ impl GameState {
                     angle_diff += std::f32::consts::TAU;
                 }
 
-                let turn = angle_diff.max(-MAX_TURN_SPEED).min(MAX_TURN_SPEED);
+                let turn = angle_diff.clamp(-MAX_TURN_SPEED, MAX_TURN_SPEED);
                 player.angle += turn;
 
                 let speed = player.get_speed();
@@ -1334,11 +1330,11 @@ impl GameState {
                         .map(|last| current_point.distance_to(last))
                         .unwrap_or(0.0);
 
-                    if player.wall_budget >= wall_cost {
-                        if player.current_wall.is_empty() || wall_cost > 10.0 {
-                            player.current_wall.push(current_point.clone());
-                            player.wall_budget -= wall_cost;
-                        }
+                    if player.wall_budget >= wall_cost
+                        && (player.current_wall.is_empty() || wall_cost > 10.0)
+                    {
+                        player.current_wall.push(current_point.clone());
+                        player.wall_budget -= wall_cost;
                     }
                 } else if !player.is_placing_wall && !player.current_wall.is_empty() {
                     if player.current_wall.len() >= 2 {
@@ -1485,7 +1481,7 @@ impl GameState {
             }
             deaths.push((
                 victim_id.clone(),
-                format!("Territory consumed by {}!", killer_name),
+                format!("Territory consumed by {killer_name}!"),
             ));
 
             if let Some(killer) = self.players.get_mut(&killer_id) {

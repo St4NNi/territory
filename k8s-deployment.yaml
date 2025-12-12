@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
       - name: territory-server
-        image: stanni/territory:v0.3.4
+        image: stanni/territory:v0.3.5
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 3000

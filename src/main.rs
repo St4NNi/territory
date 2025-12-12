@@ -1,7 +1,7 @@
 use futures_util::{SinkExt, StreamExt};
 use geo::{
-    Area, BooleanOps, BoundingRect, Centroid, Contains, Coord, Intersects, LineString,
-    Polygon as GeoPolygon,
+    Area, BooleanOps, BoundingRect, Centroid, Contains, Coord, Intersects, Line, LineString,
+    Polygon as GeoPolygon, coord,
 };
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -46,81 +46,18 @@ const ANGLE_THRESHOLD: f32 = 0.01; // Minimum angle change to send delta
 const DISTANT_PLAYER_UPDATE_INTERVAL: u32 = 10; // Update distant players less frequently
 const DISTANT_PLAYER_THRESHOLD: f32 = 2000.0; // Distance threshold for "distant" players
 
-/// Point struct kept only for JSON serialization to JS client (expects {x, y} format)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Point {
-    x: f32,
-    y: f32,
-}
+// ============================================================================
+// GEOMETRY HELPER FUNCTIONS - Using geo crate primitives
+// ============================================================================
 
-impl Point {
-    fn new(x: f32, y: f32) -> Self {
-        Self { x, y }
-    }
-
-    fn distance_to(&self, other: &Point) -> f32 {
-        coord_distance(
-            &Coord {
-                x: self.x,
-                y: self.y,
-            },
-            &Coord {
-                x: other.x,
-                y: other.y,
-            },
-        )
-    }
-
-    fn distance_to_segment(&self, p1: &Point, p2: &Point) -> f32 {
-        coord_distance_to_segment(
-            &Coord {
-                x: self.x,
-                y: self.y,
-            },
-            &Coord { x: p1.x, y: p1.y },
-            &Coord { x: p2.x, y: p2.y },
-        )
-    }
-
-    fn to_coord(&self) -> Coord<f32> {
-        Coord {
-            x: self.x,
-            y: self.y,
-        }
-    }
-}
-
-impl From<Coord<f32>> for Point {
-    fn from(c: Coord<f32>) -> Self {
-        Point { x: c.x, y: c.y }
-    }
-}
-
-impl From<&Coord<f32>> for Point {
-    fn from(c: &Coord<f32>) -> Self {
-        Point { x: c.x, y: c.y }
-    }
-}
-
-impl From<Point> for Coord<f32> {
-    fn from(p: Point) -> Self {
-        Coord { x: p.x, y: p.y }
-    }
-}
-
-impl From<&Point> for Coord<f32> {
-    fn from(p: &Point) -> Self {
-        Coord { x: p.x, y: p.y }
-    }
-}
-
-/// Helper functions for Coord<f32>
+/// Calculate distance between two coordinates
 fn coord_distance(a: &Coord<f32>, b: &Coord<f32>) -> f32 {
     let dx = a.x - b.x;
     let dy = a.y - b.y;
     (dx * dx + dy * dy).sqrt()
 }
 
+/// Calculate distance from a point to a line segment
 fn coord_distance_to_segment(point: &Coord<f32>, p1: &Coord<f32>, p2: &Coord<f32>) -> f32 {
     let dx = p2.x - p1.x;
     let dy = p2.y - p1.y;
@@ -133,21 +70,93 @@ fn coord_distance_to_segment(point: &Coord<f32>, p1: &Coord<f32>, p2: &Coord<f32
     let t = ((point.x - p1.x) * dx + (point.y - p1.y) * dy) / len_sq;
     let t = t.clamp(0.0, 1.0);
 
-    let closest = Coord {
-        x: p1.x + t * dx,
-        y: p1.y + t * dy,
-    };
+    let closest = coord! { x: p1.x + t * dx, y: p1.y + t * dy };
     coord_distance(point, &closest)
 }
 
-/// Convert LineString to Vec<Point> for JSON serialization
-fn linestring_to_points(ls: &LineString<f32>) -> Vec<Point> {
-    ls.coords().map(Point::from).collect()
+/// Check if two line segments intersect using geo's Intersects trait
+fn segments_intersect(p1: &Coord<f32>, p2: &Coord<f32>, p3: &Coord<f32>, p4: &Coord<f32>) -> bool {
+    let line1 = Line::new(*p1, *p2);
+    let line2 = Line::new(*p3, *p4);
+    line1.intersects(&line2)
 }
 
-/// Convert Vec<Point> to LineString
-fn points_to_linestring(points: &[Point]) -> LineString<f32> {
-    LineString::new(points.iter().map(|p| Coord { x: p.x, y: p.y }).collect())
+/// Create a circle as a LineString
+fn create_circle_linestring(center: Coord<f32>, radius: f32, segments: usize) -> LineString<f32> {
+    let coords: Vec<Coord<f32>> = (0..segments)
+        .map(|i| {
+            let angle = (i as f32 / segments as f32) * std::f32::consts::TAU;
+            coord! { x: center.x + radius * angle.cos(), y: center.y + radius * angle.sin() }
+        })
+        .collect();
+    LineString::new(coords)
+}
+
+/// Find the closest point on a polygon's exterior to a given point
+fn find_closest_point_on_linestring(
+    point: &Coord<f32>,
+    linestring: &LineString<f32>,
+) -> (usize, Coord<f32>, f32) {
+    let coords: Vec<_> = linestring.coords().collect();
+    if coords.is_empty() {
+        return (0, *point, f32::MAX);
+    }
+
+    let mut best_idx = 0;
+    let mut best_point = *coords[0];
+    let mut best_dist = f32::MAX;
+
+    for i in 0..coords.len() {
+        let j = (i + 1) % coords.len();
+        let p1 = coords[i];
+        let p2 = coords[j];
+
+        // Project point onto segment
+        let dx = p2.x - p1.x;
+        let dy = p2.y - p1.y;
+        let len_sq = dx * dx + dy * dy;
+
+        let t = if len_sq < 0.001 {
+            0.0
+        } else {
+            ((point.x - p1.x) * dx + (point.y - p1.y) * dy) / len_sq
+        };
+        let t = t.clamp(0.0, 1.0);
+
+        let closest = coord! { x: p1.x + t * dx, y: p1.y + t * dy };
+        let dist = coord_distance(point, &closest);
+
+        if dist < best_dist {
+            best_dist = dist;
+            best_point = closest;
+            best_idx = i;
+        }
+    }
+
+    (best_idx, best_point, best_dist)
+}
+
+/// Calculate polygon area using geo's Area trait
+fn polygon_area(polygon: &GeoPolygon<f32>) -> f32 {
+    polygon.unsigned_area()
+}
+
+/// Convert LineString to Vec<Coord>
+fn linestring_to_coords(ls: &LineString<f32>) -> Vec<Coord<f32>> {
+    ls.coords().copied().collect()
+}
+
+/// Convert GeoPolygon exterior to Vec<Coord>
+fn polygon_to_coords(poly: &GeoPolygon<f32>) -> Vec<Coord<f32>> {
+    poly.exterior().coords().copied().collect()
+}
+
+/// Create a GeoPolygon from coordinates
+fn coords_to_polygon(coords: &[Coord<f32>]) -> Option<GeoPolygon<f32>> {
+    if coords.len() < 3 {
+        return None;
+    }
+    Some(GeoPolygon::new(LineString::new(coords.to_vec()), vec![]))
 }
 
 /// Helper to check if LineString is empty
@@ -175,184 +184,37 @@ fn linestring_clear(ls: &mut LineString<f32>) {
     ls.0.clear();
 }
 
-/// Create a circle as a LineString
-fn create_circle_linestring(center: Coord<f32>, radius: f32, segments: usize) -> LineString<f32> {
-    let coords: Vec<Coord<f32>> = (0..segments)
-        .map(|i| {
-            let angle = (i as f32 / segments as f32) * std::f32::consts::TAU;
-            Coord {
-                x: center.x + radius * angle.cos(),
-                y: center.y + radius * angle.sin(),
-            }
-        })
-        .collect();
-    LineString::new(coords)
-}
-
-fn coord_direction(p1: &Coord<f32>, p2: &Coord<f32>, p3: &Coord<f32>) -> f32 {
-    (p3.x - p1.x) * (p2.y - p1.y) - (p2.x - p1.x) * (p3.y - p1.y)
-}
-
-fn coord_on_segment(p1: &Coord<f32>, p2: &Coord<f32>, p: &Coord<f32>) -> bool {
-    p.x >= p1.x.min(p2.x) - 0.1
-        && p.x <= p1.x.max(p2.x) + 0.1
-        && p.y >= p1.y.min(p2.y) - 0.1
-        && p.y <= p1.y.max(p2.y) + 0.1
-}
-
-fn segments_intersect_coord(
-    p1: &Coord<f32>,
-    p2: &Coord<f32>,
-    p3: &Coord<f32>,
-    p4: &Coord<f32>,
-) -> bool {
-    let d1 = coord_direction(p3, p4, p1);
-    let d2 = coord_direction(p3, p4, p2);
-    let d3 = coord_direction(p1, p2, p3);
-    let d4 = coord_direction(p1, p2, p4);
-
-    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
-        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
-    {
-        return true;
-    }
-
-    if d1.abs() < 0.001 && coord_on_segment(p3, p4, p1) {
-        return true;
-    }
-    if d2.abs() < 0.001 && coord_on_segment(p3, p4, p2) {
-        return true;
-    }
-    if d3.abs() < 0.001 && coord_on_segment(p1, p2, p3) {
-        return true;
-    }
-    if d4.abs() < 0.001 && coord_on_segment(p1, p2, p4) {
-        return true;
-    }
-
-    false
-}
-
-fn find_closest_point_on_linestring(
-    point: &Coord<f32>,
-    linestring: &LineString<f32>,
-) -> (usize, Coord<f32>, f32) {
-    let coords: Vec<_> = linestring.coords().collect();
-    if coords.is_empty() {
-        return (0, *point, f32::MAX);
-    }
-
-    let mut best_idx = 0;
-    let mut best_point = *coords[0];
-    let mut best_dist = f32::MAX;
-
-    for i in 0..coords.len() {
-        let j = (i + 1) % coords.len();
-        let p1 = coords[i];
-        let p2 = coords[j];
-
-        let dx = p2.x - p1.x;
-        let dy = p2.y - p1.y;
-        let len_sq = dx * dx + dy * dy;
-
-        let t = if len_sq < 0.001 {
-            0.0
-        } else {
-            ((point.x - p1.x) * dx + (point.y - p1.y) * dy) / len_sq
-        };
-        let t = t.clamp(0.0, 1.0);
-
-        let closest = Coord {
-            x: p1.x + t * dx,
-            y: p1.y + t * dy,
-        };
-        let dist = coord_distance(point, &closest);
-
-        if dist < best_dist {
-            best_dist = dist;
-            best_point = closest;
-            best_idx = i;
-        }
-    }
-
-    (best_idx, best_point, best_dist)
-}
-
-/// Wrapper for Point-based API (for compatibility)
-fn find_closest_point_on_polygon(point: &Point, polygon: &[Point]) -> (usize, Point, f32) {
-    let coords: Vec<Coord<f32>> = polygon.iter().map(|p| p.to_coord()).collect();
-    let ls = LineString::new(coords);
-    let (idx, coord, dist) = find_closest_point_on_linestring(&point.to_coord(), &ls);
-    (idx, Point::from(coord), dist)
-}
-
-/// Check if a point is inside a polygon using geo's Contains trait
-fn point_in_polygon(point: &Point, polygon: &[Point]) -> bool {
-    if polygon.len() < 3 {
-        return false;
-    }
-    let coords: Vec<Coord<f32>> = polygon.iter().map(|p| p.to_coord()).collect();
-    let geo_poly = GeoPolygon::new(LineString::new(coords), vec![]);
-    geo_poly.contains(&point.to_coord())
-}
-
-/// Create a circle polygon as Vec<Point>
-fn create_circle_polygon(center: &Point, radius: f32, segments: usize) -> Vec<Point> {
-    let ls = create_circle_linestring(center.to_coord(), radius, segments);
-    linestring_to_points(&ls)
-}
-
-/// Check if two segments intersect (Point-based wrapper)
-fn segments_intersect(p1: &Point, p2: &Point, p3: &Point, p4: &Point) -> bool {
-    segments_intersect_coord(
-        &p1.to_coord(),
-        &p2.to_coord(),
-        &p3.to_coord(),
-        &p4.to_coord(),
-    )
-}
-
-/// Calculate polygon area using geo's Area trait
-fn polygon_area(polygon: &[Point]) -> f32 {
-    if polygon.len() < 3 {
-        return 0.0;
-    }
-    let coords: Vec<Coord<f32>> = polygon.iter().map(|p| p.to_coord()).collect();
-    let geo_poly = GeoPolygon::new(LineString::new(coords), vec![]);
-    geo_poly.unsigned_area()
-}
-
+/// Shrink a polygon toward its centroid
 fn shrink_polygon(
     polygon: &GeoPolygon<f32>,
     amount: f32,
     anchor: Option<&Coord<f32>>,
 ) -> GeoPolygon<f32> {
-    let points = geo_polygon_to_points(polygon);
-    if points.len() < 3 || amount <= 0.0 {
+    let coords = polygon_to_coords(polygon);
+    if coords.len() < 3 || amount <= 0.0 {
         return polygon.clone();
     }
 
-    // Use geo's Centroid trait
     let centroid = match polygon.centroid() {
         Some(c) => c,
         None => return polygon.clone(),
     };
 
-    let mut result = Vec::with_capacity(points.len());
+    let mut result = Vec::with_capacity(coords.len());
 
-    for p in &points {
-        let dx = p.x - centroid.x();
-        let dy = p.y - centroid.y();
+    for c in &coords {
+        let dx = c.x - centroid.x();
+        let dy = c.y - centroid.y();
         let dist = (dx * dx + dy * dy).sqrt();
 
         if dist < 0.001 {
-            result.push(p.clone());
+            result.push(*c);
             continue;
         }
 
         let mut shrink = amount;
         if let Some(anchor_pt) = anchor {
-            let anchor_dist = ((p.x - anchor_pt.x).powi(2) + (p.y - anchor_pt.y).powi(2)).sqrt();
+            let anchor_dist = ((c.x - anchor_pt.x).powi(2) + (c.y - anchor_pt.y).powi(2)).sqrt();
             let anchor_factor = (anchor_dist / 200.0).min(1.0);
             shrink *= anchor_factor;
         }
@@ -360,14 +222,10 @@ fn shrink_polygon(
         let new_dist = (dist - shrink).max(dist * 0.1);
         let scale = new_dist / dist;
 
-        result.push(Point::new(
-            centroid.x() + dx * scale,
-            centroid.y() + dy * scale,
-        ));
+        result.push(coord! { x: centroid.x() + dx * scale, y: centroid.y() + dy * scale });
     }
 
-    // Use geo's Area trait
-    let result_poly = match points_to_geo_polygon(&result) {
+    let result_poly = match coords_to_polygon(&result) {
         Some(p) => p,
         None => return polygon.clone(),
     };
@@ -379,165 +237,178 @@ fn shrink_polygon(
     result_poly
 }
 
-fn find_closest_point_on_territory(point: &Point, territory: &GeoPolygon<f32>) -> (Point, f32) {
-    let territory_points = geo_polygon_to_points(territory);
-    let (_, closest, dist) = find_closest_point_on_polygon(point, &territory_points);
+/// Find closest point on territory boundary
+fn find_closest_point_on_territory(
+    point: &Coord<f32>,
+    territory: &GeoPolygon<f32>,
+) -> (Coord<f32>, f32) {
+    let (_, closest, dist) = find_closest_point_on_linestring(point, territory.exterior());
     (closest, dist)
 }
 
-/// Merges a trail with a polygon and returns (new_territory, captured_area)
-/// The new_territory is the expanded polygon, and captured_area is ONLY the newly claimed external area
-/// (the trail itself, which already forms a closed loop from boundary to boundary)
+/// Merges a trail with a polygon and returns (new_territory, captured_area_polygon)
+/// Uses geo's BooleanOps for cleaner polygon operations
 fn merge_trail_with_polygon(
-    trail: &[Point],
+    trail: &[Coord<f32>],
     polygon: &GeoPolygon<f32>,
-) -> (GeoPolygon<f32>, Vec<Point>) {
-    let poly_points = geo_polygon_to_points(polygon);
-    if trail.len() < 2 || poly_points.len() < 3 {
-        return (polygon.clone(), Vec::new());
+) -> (GeoPolygon<f32>, GeoPolygon<f32>) {
+    let poly_coords = polygon_to_coords(polygon);
+    if trail.len() < 2 || poly_coords.len() < 3 {
+        return (
+            polygon.clone(),
+            GeoPolygon::new(LineString::new(vec![]), vec![]),
+        );
     }
 
     let trail_start = &trail[0];
     let trail_end = &trail[trail.len() - 1];
 
-    let (start_idx, start_point, _) = find_closest_point_on_polygon(trail_start, &poly_points);
-    let (end_idx, end_point, _) = find_closest_point_on_polygon(trail_end, &poly_points);
+    let exterior = polygon.exterior();
+    let (start_idx, start_point, _) = find_closest_point_on_linestring(trail_start, exterior);
+    let (end_idx, end_point, _) = find_closest_point_on_linestring(trail_end, exterior);
 
+    // Build two possible paths around the polygon
     let mut path1 = Vec::new();
     let mut path2 = Vec::new();
 
-    path1.push(start_point.clone());
-    let mut i = (start_idx + 1) % poly_points.len();
-    while i != (end_idx + 1) % poly_points.len() {
-        path1.push(poly_points[i].clone());
-        i = (i + 1) % poly_points.len();
+    // Path 1: Go forward around polygon from start to end
+    path1.push(start_point);
+    let mut i = (start_idx + 1) % poly_coords.len();
+    while i != (end_idx + 1) % poly_coords.len() {
+        path1.push(poly_coords[i]);
+        i = (i + 1) % poly_coords.len();
     }
-    path1.push(end_point.clone());
+    path1.push(end_point);
     for p in trail.iter().rev() {
-        path1.push(p.clone());
+        path1.push(*p);
     }
 
-    path2.push(start_point.clone());
+    // Path 2: Go backward around polygon from start to end
+    path2.push(start_point);
     let mut i = start_idx;
     loop {
-        path2.push(poly_points[i].clone());
+        path2.push(poly_coords[i]);
         if i == end_idx {
             break;
         }
-        i = if i == 0 { poly_points.len() - 1 } else { i - 1 };
+        i = if i == 0 { poly_coords.len() - 1 } else { i - 1 };
     }
-    path2.push(end_point.clone());
+    path2.push(end_point);
     for p in trail.iter().rev() {
-        path2.push(p.clone());
+        path2.push(*p);
     }
 
-    // Use geo's Area trait for accurate area calculation
-    let area1 = points_to_geo_polygon(&path1)
+    // Calculate areas and pick the larger path as new territory
+    let area1 = coords_to_polygon(&path1)
         .map(|p| p.unsigned_area())
         .unwrap_or(0.0);
-    let area2 = points_to_geo_polygon(&path2)
+    let area2 = coords_to_polygon(&path2)
         .map(|p| p.unsigned_area())
         .unwrap_or(0.0);
 
-    // The new territory is the larger path
-    // The captured area is just the trail itself - it already forms a closed loop
-    // from the boundary start point, through external space, back to boundary end point
-    // This represents ONLY the newly claimed external area
-    let captured_area = trail.to_vec();
-
-    // Return new territory (larger path) and the captured area (the trail loop)
+    // Pick the larger polygon as the new territory
     let new_territory = if area1 > area2 {
-        points_to_geo_polygon(&path1).unwrap_or_else(|| polygon.clone())
+        coords_to_polygon(&path1).unwrap_or_else(|| polygon.clone())
     } else {
-        points_to_geo_polygon(&path2).unwrap_or_else(|| polygon.clone())
+        coords_to_polygon(&path2).unwrap_or_else(|| polygon.clone())
     };
 
-    (new_territory, captured_area)
+    // The captured area is the DIFFERENCE between new territory and original territory
+    // This is the actual newly captured land that should be subtracted from other players
+    let captured_polygon = {
+        let diff_result = new_territory.difference(polygon);
+        let diff_polys: Vec<_> = diff_result.iter().collect();
+        println!(
+            "[DEBUG] merge_trail: original_area={:.1}, new_area={:.1}, diff_count={}, diff_areas={:?}",
+            polygon.unsigned_area(),
+            new_territory.unsigned_area(),
+            diff_polys.len(),
+            diff_polys
+                .iter()
+                .map(|p| p.unsigned_area())
+                .collect::<Vec<_>>()
+        );
+
+        // Sanity check: captured area should NOT overlap with original territory
+        // If it does, there's a geometry issue
+        for (i, diff_poly) in diff_polys.iter().enumerate() {
+            let overlap_with_original = calculate_overlap_area(diff_poly, polygon);
+            if overlap_with_original > 1.0 {
+                println!(
+                    "[DEBUG] WARNING: captured_polygon[{}] overlaps with original by {:.1} units!",
+                    i, overlap_with_original
+                );
+            }
+        }
+
+        // Get the largest polygon from the difference result (there may be multiple pieces)
+        diff_result
+            .iter()
+            .max_by(|a, b| a.unsigned_area().partial_cmp(&b.unsigned_area()).unwrap())
+            .cloned()
+            .unwrap_or_else(|| GeoPolygon::new(LineString::new(vec![]), vec![]))
+    };
+
+    (new_territory, captured_polygon)
 }
 
-/// Calculate approximate overlap area between two polygons using point sampling
-fn calculate_overlap_area(poly_a: &[Point], poly_b: &[Point]) -> f32 {
-    if poly_a.len() < 3 || poly_b.len() < 3 {
+/// Calculate approximate overlap area between two polygons using the geo crate
+fn calculate_overlap_area(poly_a: &GeoPolygon<f32>, poly_b: &GeoPolygon<f32>) -> f32 {
+    // Quick bounding box check first
+    let a_rect = poly_a.bounding_rect();
+    let b_rect = poly_b.bounding_rect();
+
+    if let (Some(ar), Some(br)) = (a_rect, b_rect)
+        && !ar.intersects(&br)
+    {
         return 0.0;
     }
 
-    let (a_min_x, a_max_x, a_min_y, a_max_y) = polygon_bounds(poly_a);
-    let (b_min_x, b_max_x, b_min_y, b_max_y) = polygon_bounds(poly_b);
+    // Use geo's intersection for accurate overlap calculation
+    let intersection = poly_a.intersection(poly_b);
+    intersection.unsigned_area()
+}
 
-    // Check bounding box overlap first
-    if a_max_x < b_min_x || b_max_x < a_min_x || a_max_y < b_min_y || b_max_y < a_min_y {
-        return 0.0;
+/// Check if a point is inside or very close to a polygon (within tolerance)
+/// This handles edge cases where the point is exactly on the boundary
+fn point_in_or_near_polygon(point: &Coord<f32>, polygon: &GeoPolygon<f32>, tolerance: f32) -> bool {
+    // First check if strictly inside
+    if polygon.contains(point) {
+        return true;
     }
 
-    // Calculate overlap bounding box
-    let overlap_min_x = a_min_x.max(b_min_x);
-    let overlap_max_x = a_max_x.min(b_max_x);
-    let overlap_min_y = a_min_y.max(b_min_y);
-    let overlap_max_y = a_max_y.min(b_max_y);
-
-    // Sample the overlap region with a grid
-    let grid_size = 20; // 20x20 grid
-    let step_x = (overlap_max_x - overlap_min_x) / grid_size as f32;
-    let step_y = (overlap_max_y - overlap_min_y) / grid_size as f32;
-
-    if step_x < 0.1 || step_y < 0.1 {
-        return 0.0;
+    // Check if close to the polygon boundary (for edge cases)
+    let exterior = polygon.exterior();
+    let coords: Vec<_> = exterior.coords().collect();
+    if coords.len() < 3 {
+        return false;
     }
 
-    let mut overlap_count = 0;
-    let total_samples = grid_size * grid_size;
-
-    for i in 0..grid_size {
-        for j in 0..grid_size {
-            let x = overlap_min_x + (i as f32 + 0.5) * step_x;
-            let y = overlap_min_y + (j as f32 + 0.5) * step_y;
-            let p = Point::new(x, y);
-
-            if point_in_polygon(&p, poly_a) && point_in_polygon(&p, poly_b) {
-                overlap_count += 1;
-            }
+    for i in 0..coords.len() {
+        let j = (i + 1) % coords.len();
+        if coord_distance_to_segment(point, coords[i], coords[j]) < tolerance {
+            return true;
         }
     }
 
-    // Estimate overlap area based on sample ratio
-    let overlap_bbox_area = (overlap_max_x - overlap_min_x) * (overlap_max_y - overlap_min_y);
-    let overlap_ratio = overlap_count as f32 / total_samples as f32;
-
-    overlap_bbox_area * overlap_ratio
+    false
 }
 
-/// Convert our Point slice to a geo::Polygon
-fn points_to_geo_polygon(points: &[Point]) -> Option<GeoPolygon<f32>> {
-    if points.len() < 3 {
-        return None;
-    }
-    let coords: Vec<Coord<f32>> = points.iter().map(|p| p.to_coord()).collect();
-    let line_string = LineString::new(coords);
-    Some(GeoPolygon::new(line_string, vec![]))
-}
-
-/// Convert a geo::Polygon back to our Point vec
-fn geo_polygon_to_points(poly: &GeoPolygon<f32>) -> Vec<Point> {
-    poly.exterior()
-        .coords()
-        .map(|c| Point::new(c.x, c.y))
-        .collect()
-}
-
-/// Subtract one polygon from another (base - subtract) using the geo crate.
+/// Subtract one polygon from another, with smarter polygon selection.
 /// Returns None if base is completely consumed, Some(remaining) otherwise.
-fn subtract_polygon(base: &GeoPolygon<f32>, subtract: &[Point]) -> Option<GeoPolygon<f32>> {
-    if subtract.len() < 3 {
+fn subtract_territory(
+    base: &GeoPolygon<f32>,
+    subtract: &GeoPolygon<f32>,
+    player_pos: Option<Coord<f32>>,
+    trail_start: Option<Coord<f32>>,
+) -> Option<GeoPolygon<f32>> {
+    if subtract.exterior().coords().count() < 3 {
         return Some(base.clone());
     }
 
-    // Quick bounding box check using geo's BoundingRect
+    // Quick bounding box check
     let base_rect = base.bounding_rect();
-    let subtract_poly = match points_to_geo_polygon(subtract) {
-        Some(p) => p,
-        None => return Some(base.clone()),
-    };
-    let sub_rect = subtract_poly.bounding_rect();
+    let sub_rect = subtract.bounding_rect();
 
     if let (Some(br), Some(sr)) = (base_rect, sub_rect)
         && !br.intersects(&sr)
@@ -546,58 +417,121 @@ fn subtract_polygon(base: &GeoPolygon<f32>, subtract: &[Point]) -> Option<GeoPol
     }
 
     // Perform the difference operation
-    let result = base.difference(&subtract_poly);
+    let result = base.difference(subtract);
 
     // Get the resulting polygons
     let polygons: Vec<_> = result.iter().collect();
 
+    println!(
+        "[DEBUG] subtract_territory: base_area={:.1}, subtract_area={:.1}, result_count={}, player_pos={:?}, trail_start={:?}",
+        base.unsigned_area(),
+        subtract.unsigned_area(),
+        polygons.len(),
+        player_pos,
+        trail_start
+    );
+
     if polygons.is_empty() {
-        // Base was completely consumed
+        println!("[DEBUG] subtract_territory: result is empty - territory consumed");
         return None;
     }
 
-    // Take the largest polygon from the result
-    let mut best_polygon: Option<&GeoPolygon<f32>> = None;
-    let mut best_area: f32 = 0.0;
+    if polygons.len() == 1 {
+        println!(
+            "[DEBUG] subtract_territory: single result polygon, area={:.1}",
+            polygons[0].unsigned_area()
+        );
+        return Some(polygons[0].clone());
+    }
 
-    for poly in &polygons {
-        let area = poly.unsigned_area();
-        if area > best_area {
-            best_area = area;
-            best_polygon = Some(poly);
+    // Log all resulting polygons
+    for (i, poly) in polygons.iter().enumerate() {
+        let contains_player = player_pos.map(|p| poly.contains(&p)).unwrap_or(false);
+        let contains_trail = trail_start.map(|t| poly.contains(&t)).unwrap_or(false);
+        println!(
+            "[DEBUG] subtract_territory: polygon[{}] area={:.1}, contains_player={}, contains_trail={}",
+            i,
+            poly.unsigned_area(),
+            contains_player,
+            contains_trail
+        );
+    }
+
+    // When we have multiple resulting polygons, we need to pick the right one.
+    // This typically happens when territory gets split by a capture.
+
+    // Priority 1: Polygon strictly containing player position
+    if let Some(pos) = player_pos {
+        for poly in &polygons {
+            if poly.contains(&pos) {
+                return Some((*poly).clone());
+            }
+        }
+        // Also check with tolerance for edge cases (player on boundary)
+        for poly in &polygons {
+            if point_in_or_near_polygon(&pos, poly, 5.0) {
+                return Some((*poly).clone());
+            }
         }
     }
 
-    best_polygon.cloned()
-}
-
-fn polygon_bounds(polygon: &[Point]) -> (f32, f32, f32, f32) {
-    let mut min_x = f32::MAX;
-    let mut max_x = f32::MIN;
-    let mut min_y = f32::MAX;
-    let mut max_y = f32::MIN;
-
-    for p in polygon {
-        min_x = min_x.min(p.x);
-        max_x = max_x.max(p.x);
-        min_y = min_y.min(p.y);
-        max_y = max_y.max(p.y);
+    // Priority 2: Polygon containing trail start point (if trail active)
+    if let Some(trail_pt) = trail_start {
+        for poly in &polygons {
+            if poly.contains(&trail_pt) {
+                return Some((*poly).clone());
+            }
+        }
+        // Also check with tolerance
+        for poly in &polygons {
+            if point_in_or_near_polygon(&trail_pt, poly, 5.0) {
+                return Some((*poly).clone());
+            }
+        }
     }
 
-    (min_x, max_x, min_y, max_y)
+    // Priority 3: Polygon closest to player position (if provided)
+    // This handles cases where player is outside all resulting polygons
+    // but we want the piece nearest to them
+    if let Some(pos) = player_pos {
+        let mut best_poly = None;
+        let mut best_dist = f32::MAX;
+
+        for poly in &polygons {
+            // Find minimum distance from player to this polygon
+            if let Some(centroid) = poly.centroid() {
+                let dist = coord_distance(&pos, &coord! { x: centroid.x(), y: centroid.y() });
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_poly = Some(poly);
+                }
+            }
+        }
+
+        if let Some(poly) = best_poly {
+            return Some((*poly).clone());
+        }
+    }
+
+    // Fallback: Largest polygon
+    polygons
+        .into_iter()
+        .max_by(|a, b| a.unsigned_area().partial_cmp(&b.unsigned_area()).unwrap())
+        .cloned()
 }
 
-fn filter_wall_to_territory(wall: &[Point], territory: &[Point]) -> Vec<Point> {
-    if wall.is_empty() || territory.len() < 3 {
+/// Filter wall points to only those inside territory
+fn filter_wall_to_territory(wall: &[Coord<f32>], territory: &GeoPolygon<f32>) -> Vec<Coord<f32>> {
+    if wall.is_empty() {
         return Vec::new();
     }
 
     let mut result = Vec::new();
-    let mut current_segment: Vec<Point> = Vec::new();
+    let mut current_segment: Vec<Coord<f32>> = Vec::new();
 
     for point in wall {
-        if point_in_polygon(point, territory) {
-            current_segment.push(point.clone());
+        if territory.contains(point) {
+            current_segment.push(*point);
         } else {
             if current_segment.len() >= 2 && current_segment.len() > result.len() {
                 result = current_segment.clone();
@@ -613,12 +547,12 @@ fn filter_wall_to_territory(wall: &[Point], territory: &[Point]) -> Vec<Point> {
     result
 }
 
-// Simple hash for detecting changes in polygon data
-fn hash_points(points: &[Point]) -> u64 {
-    let mut hash: u64 = points.len() as u64;
-    for (i, p) in points.iter().enumerate() {
-        hash = hash.wrapping_mul(31).wrapping_add((p.x * 100.0) as u64);
-        hash = hash.wrapping_mul(31).wrapping_add((p.y * 100.0) as u64);
+// Simple hash for detecting changes in coordinate data
+fn hash_coords(coords: &[Coord<f32>]) -> u64 {
+    let mut hash: u64 = coords.len() as u64;
+    for (i, c) in coords.iter().enumerate() {
+        hash = hash.wrapping_mul(31).wrapping_add((c.x * 100.0) as u64);
+        hash = hash.wrapping_mul(31).wrapping_add((c.y * 100.0) as u64);
         if i > 10 {
             break; // Sample first few points for performance
         }
@@ -626,13 +560,17 @@ fn hash_points(points: &[Point]) -> u64 {
     hash
 }
 
-fn hash_walls(walls: &[Vec<Point>]) -> u64 {
+fn hash_walls(walls: &[Vec<Coord<f32>>]) -> u64 {
     let mut hash: u64 = walls.len() as u64;
     for wall in walls {
-        hash = hash.wrapping_mul(31).wrapping_add(hash_points(wall));
+        hash = hash.wrapping_mul(31).wrapping_add(hash_coords(wall));
     }
     hash
 }
+
+// ============================================================================
+// PLAYER STRUCT AND RELATED TYPES
+// ============================================================================
 
 #[derive(Debug, Clone)]
 struct Player {
@@ -667,16 +605,15 @@ impl Player {
         }
     }
 
-    fn is_in_own_territory(&self, point: &Point) -> bool {
-        let coord = geo::coord! { x: point.x, y: point.y };
-        self.territory_polygon.contains(&coord)
+    fn is_in_own_territory(&self, point: &Coord<f32>) -> bool {
+        self.territory_polygon.contains(point)
     }
 
     fn calculate_territory_area(&self) -> f32 {
         self.territory_polygon.unsigned_area()
     }
 
-    fn near_own_territory(&self, point: &Point, distance: f32) -> bool {
+    fn near_own_territory(&self, point: &Coord<f32>, distance: f32) -> bool {
         let exterior = self.territory_polygon.exterior();
         let coords: Vec<_> = exterior.coords().collect();
         if coords.len() < 3 {
@@ -684,9 +621,7 @@ impl Player {
         }
         for i in 0..coords.len() {
             let j = (i + 1) % coords.len();
-            let p1 = Point::new(coords[i].x, coords[i].y);
-            let p2 = Point::new(coords[j].x, coords[j].y);
-            if point.distance_to_segment(&p1, &p2) < distance {
+            if coord_distance_to_segment(point, coords[i], coords[j]) < distance {
                 return true;
             }
         }
@@ -694,22 +629,19 @@ impl Player {
     }
 
     fn cleanup_walls_outside_territory(&mut self) {
-        let territory_points = geo_polygon_to_points(&self.territory_polygon);
         let mut new_walls: Vec<LineString<f32>> = Vec::new();
         for wall in &self.walls {
-            let wall_points = linestring_to_points(wall);
-            let filtered = filter_wall_to_territory(&wall_points, &territory_points);
+            let wall_coords = linestring_to_coords(wall);
+            let filtered = filter_wall_to_territory(&wall_coords, &self.territory_polygon);
             if filtered.len() >= 2 {
-                new_walls.push(points_to_linestring(&filtered));
+                new_walls.push(LineString::new(filtered));
             }
         }
         self.walls = new_walls;
     }
-}
 
-impl Player {
     fn to_client_format(&self) -> ClientPlayer {
-        let territory_points = geo_polygon_to_points(&self.territory_polygon);
+        let territory_coords = polygon_to_coords(&self.territory_polygon);
         ClientPlayer {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -721,24 +653,26 @@ impl Player {
             target_angle: self.target_angle,
             color: self.color,
             territory: self.territory,
-            trail: linestring_to_points(&self.trail),
+            trail: linestring_to_coords(&self.trail),
             alive: self.alive,
             is_boosting: self.is_boosting,
             is_placing_wall: self.is_placing_wall,
-            current_wall: linestring_to_points(&self.current_wall),
+            current_wall: linestring_to_coords(&self.current_wall),
             wall_budget: self.wall_budget,
-            walls: self.walls.iter().map(linestring_to_points).collect(),
-            territories: if territory_points.len() >= 3 {
-                vec![territory_points]
+            walls: self.walls.iter().map(linestring_to_coords).collect(),
+            territories: if territory_coords.len() >= 3 {
+                vec![territory_coords]
             } else {
                 vec![]
             },
             kills: self.kills,
-            trail_start_point: self.trail_start_point.map(Point::from),
+            trail_start_point: self.trail_start_point,
         }
     }
 }
 
+/// Client-facing player struct with Coord<f32> for JSON serialization
+/// The geo crate's use-serde feature serializes Coord<f32> as {"x": ..., "y": ...}
 #[derive(Debug, Clone, Serialize)]
 struct ClientPlayer {
     id: String,
@@ -751,16 +685,16 @@ struct ClientPlayer {
     target_angle: f32,
     color: usize,
     territory: f32,
-    trail: Vec<Point>,
+    trail: Vec<Coord<f32>>,
     alive: bool,
     is_boosting: bool,
     is_placing_wall: bool,
-    current_wall: Vec<Point>,
+    current_wall: Vec<Coord<f32>>,
     wall_budget: f32,
-    walls: Vec<Vec<Point>>,
-    territories: Vec<Vec<Point>>,
+    walls: Vec<Vec<Coord<f32>>>,
+    territories: Vec<Vec<Coord<f32>>>,
     kills: u32,
-    trail_start_point: Option<Point>,
+    trail_start_point: Option<Coord<f32>>,
 }
 
 // Delta compression - only send changed fields
@@ -788,15 +722,15 @@ struct DeltaPlayer {
     #[serde(skip_serializing_if = "Option::is_none")]
     kills: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    trail: Option<Vec<Point>>,
+    trail: Option<Vec<Coord<f32>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    trail_start_point: Option<Option<Point>>,
+    trail_start_point: Option<Option<Coord<f32>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    current_wall: Option<Vec<Point>>,
+    current_wall: Option<Vec<Coord<f32>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    walls: Option<Vec<Vec<Point>>>,
+    walls: Option<Vec<Vec<Coord<f32>>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    territories: Option<Vec<Vec<Point>>>,
+    territories: Option<Vec<Vec<Coord<f32>>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     alive: Option<bool>,
 }
@@ -823,7 +757,7 @@ struct LastSentState {
 impl LastSentState {
     fn from_player(player: &ClientPlayer) -> Self {
         let territories_hash = if !player.territories.is_empty() {
-            hash_points(&player.territories[0])
+            hash_coords(&player.territories[0])
         } else {
             0
         };
@@ -837,9 +771,9 @@ impl LastSentState {
             territory: player.territory,
             wall_budget: player.wall_budget,
             kills: player.kills,
-            trail_hash: hash_points(&player.trail),
+            trail_hash: hash_coords(&player.trail),
             trail_len: player.trail.len(),
-            current_wall_hash: hash_points(&player.current_wall),
+            current_wall_hash: hash_coords(&player.current_wall),
             walls_hash: hash_walls(&player.walls),
             territories_hash,
             alive: player.alive,
@@ -890,15 +824,15 @@ impl LastSentState {
         }
 
         // Trail - check hash and length
-        let trail_hash = hash_points(&current.trail);
+        let trail_hash = hash_coords(&current.trail);
         if trail_hash != self.trail_hash || current.trail.len() != self.trail_len {
             delta.trail = Some(current.trail.clone());
             // Also send trail_start_point when trail changes
-            delta.trail_start_point = Some(current.trail_start_point.clone());
+            delta.trail_start_point = Some(current.trail_start_point);
         }
 
         // Current wall
-        let current_wall_hash = hash_points(&current.current_wall);
+        let current_wall_hash = hash_coords(&current.current_wall);
         if current_wall_hash != self.current_wall_hash {
             delta.current_wall = Some(current.current_wall.clone());
         }
@@ -911,7 +845,7 @@ impl LastSentState {
 
         // Territories
         let territories_hash = if !current.territories.is_empty() {
-            hash_points(&current.territories[0])
+            hash_coords(&current.territories[0])
         } else {
             0
         };
@@ -1006,23 +940,24 @@ impl GameState {
                 continue;
             }
 
-            let spawn_point = Point::new(x, y);
+            let spawn_coord = coord! { x: x, y: y };
             let mut clear = true;
 
             for player in self.players.values() {
-                let dist = spawn_point.distance_to(&Point::new(player.x, player.y));
+                let player_coord = coord! { x: player.x, y: player.y };
+                let dist = coord_distance(&spawn_coord, &player_coord);
                 if dist < min_distance {
                     clear = false;
                     break;
                 }
-                if player.is_in_own_territory(&spawn_point) {
+                if player.is_in_own_territory(&spawn_coord) {
                     clear = false;
                     break;
                 }
                 let spawn_territory =
-                    create_circle_polygon(&spawn_point, INITIAL_TERRITORY_RADIUS, 16);
-                for p in &spawn_territory {
-                    if player.is_in_own_territory(p) {
+                    create_circle_linestring(spawn_coord, INITIAL_TERRITORY_RADIUS, 16);
+                for c in spawn_territory.coords() {
+                    if player.is_in_own_territory(c) {
                         clear = false;
                         break;
                     }
@@ -1062,13 +997,11 @@ impl GameState {
             }
         }
 
-        let initial_territory_points =
-            create_circle_polygon(&Point::new(x, y), INITIAL_TERRITORY_RADIUS, 48);
-        let initial_territory = points_to_geo_polygon(&initial_territory_points)
-            .unwrap_or_else(|| GeoPolygon::new(LineString::new(vec![]), vec![]));
+        let center = coord! { x: x, y: y };
+        let initial_territory_ls = create_circle_linestring(center, INITIAL_TERRITORY_RADIUS, 48);
+        let initial_territory = GeoPolygon::new(initial_territory_ls, vec![]);
 
-        use geo::Area;
-        let territory_area = initial_territory.unsigned_area() as f32;
+        let territory_area = initial_territory.unsigned_area();
         let territory_percent = (territory_area / WORLD_AREA) * 100.0;
 
         let player = Player {
@@ -1113,7 +1046,7 @@ impl GameState {
         let player_ids: Vec<String> = self.players.keys().cloned().collect();
         let mut deaths: Vec<(String, String)> = Vec::new();
         // (capturer_id, new_territory, captured_area_polygon)
-        let mut territory_captures: Vec<(String, GeoPolygon<f32>, Vec<Point>)> = Vec::new();
+        let mut territory_captures: Vec<(String, GeoPolygon<f32>, GeoPolygon<f32>)> = Vec::new();
 
         for id in &player_ids {
             let (old_x, old_y, new_x, new_y, territory_clone, is_boosting) = {
@@ -1168,8 +1101,8 @@ impl GameState {
                 )
             };
 
-            let old_pos = Point::new(old_x, old_y);
-            let new_pos = Point::new(new_x, new_y);
+            let old_pos = coord! { x: old_x, y: old_y };
+            let new_pos = coord! { x: new_x, y: new_y };
             let mut hit_wall = false;
             let mut push_direction = (0.0f32, 0.0f32);
 
@@ -1178,18 +1111,18 @@ impl GameState {
                     for wall in &other.walls {
                         let coords: Vec<Coord<f32>> = wall.coords().cloned().collect();
                         for i in 0..coords.len().saturating_sub(1) {
-                            let p1 = Point::new(coords[i].x, coords[i].y);
-                            let p2 = Point::new(coords[i + 1].x, coords[i + 1].y);
+                            let p1 = coords[i];
+                            let p2 = coords[i + 1];
                             if segments_intersect(&old_pos, &new_pos, &p1, &p2) {
                                 hit_wall = true;
-                                let wx = coords[i + 1].x - coords[i].x;
-                                let wy = coords[i + 1].y - coords[i].y;
+                                let wx = p2.x - p1.x;
+                                let wy = p2.y - p1.y;
                                 let len = (wx * wx + wy * wy).sqrt();
                                 if len > 0.001 {
                                     let nx = -wy / len;
                                     let ny = wx / len;
-                                    let to_old_x = old_x - coords[i].x;
-                                    let to_old_y = old_y - coords[i].y;
+                                    let to_old_x = old_x - p1.x;
+                                    let to_old_y = old_y - p1.y;
                                     let side = to_old_x * nx + to_old_y * ny;
                                     if side > 0.0 {
                                         push_direction = (nx, ny);
@@ -1199,17 +1132,17 @@ impl GameState {
                                 }
                                 break;
                             }
-                            let dist = new_pos.distance_to_segment(&p1, &p2);
+                            let dist = coord_distance_to_segment(&new_pos, &p1, &p2);
                             if dist < WALL_COLLISION_DISTANCE {
                                 hit_wall = true;
-                                let wx = coords[i + 1].x - coords[i].x;
-                                let wy = coords[i + 1].y - coords[i].y;
+                                let wx = p2.x - p1.x;
+                                let wy = p2.y - p1.y;
                                 let len = (wx * wx + wy * wy).sqrt();
                                 if len > 0.001 {
                                     let nx = -wy / len;
                                     let ny = wx / len;
-                                    let to_new_x = new_x - coords[i].x;
-                                    let to_new_y = new_y - coords[i].y;
+                                    let to_new_x = new_x - p1.x;
+                                    let to_new_y = new_y - p1.y;
                                     let side = to_new_x * nx + to_new_y * ny;
                                     if side > 0.0 {
                                         push_direction = (nx, ny);
@@ -1248,9 +1181,9 @@ impl GameState {
                     player.y = new_y;
                 }
 
-                let current_point = Point::new(player.x, player.y);
-                let is_in_territory = player.is_in_own_territory(&current_point);
-                let near_territory = player.near_own_territory(&current_point, 25.0);
+                let current_coord = coord! { x: player.x, y: player.y };
+                let is_in_territory = player.is_in_own_territory(&current_coord);
+                let near_territory = player.near_own_territory(&current_coord, 25.0);
 
                 if is_boosting && player.territory > MIN_TERRITORY_PERCENT {
                     let drain = BOOST_TERRITORY_DRAIN;
@@ -1270,7 +1203,6 @@ impl GameState {
                 }
 
                 if player.is_placing_wall && is_in_territory {
-                    let current_coord = current_point.to_coord();
                     let wall_cost = linestring_last(&player.current_wall)
                         .map(|last| coord_distance(&current_coord, &last))
                         .unwrap_or(0.0);
@@ -1278,7 +1210,7 @@ impl GameState {
                     if player.wall_budget >= wall_cost
                         && (linestring_is_empty(&player.current_wall) || wall_cost > 10.0)
                     {
-                        linestring_push(&mut player.current_wall, current_point.to_coord());
+                        linestring_push(&mut player.current_wall, current_coord);
                         player.wall_budget -= wall_cost;
                     }
                 } else if !player.is_placing_wall && !linestring_is_empty(&player.current_wall) {
@@ -1294,22 +1226,22 @@ impl GameState {
                 {
                     if linestring_len(&player.trail) > 3 {
                         let (end_point, _) = find_closest_point_on_territory(
-                            &current_point,
+                            &current_coord,
                             &player.territory_polygon,
                         );
 
-                        let mut trail_points = linestring_to_points(&player.trail);
-                        trail_points.push(end_point);
+                        let mut trail_coords = linestring_to_coords(&player.trail);
+                        trail_coords.push(end_point);
 
-                        if let Some(start_pt) = &player.trail_start_point {
-                            trail_points.insert(0, Point::from(*start_pt));
+                        if let Some(start_pt) = player.trail_start_point {
+                            trail_coords.insert(0, start_pt);
                         }
 
                         linestring_clear(&mut player.trail);
                         player.trail_start_point = None;
 
                         let (new_territory, captured_area) =
-                            merge_trail_with_polygon(&trail_points, &player.territory_polygon);
+                            merge_trail_with_polygon(&trail_coords, &player.territory_polygon);
 
                         // The captured_area is the smaller polygon (the piece that was cut off)
                         // This is what we subtract from other players' territories
@@ -1320,18 +1252,16 @@ impl GameState {
                     }
                 } else if !is_in_territory {
                     if linestring_is_empty(&player.trail) {
-                        let (boundary_point, _) = find_closest_point_on_territory(
-                            &Point::new(old_x, old_y),
-                            &territory_clone,
-                        );
-                        player.trail_start_point = Some(boundary_point.to_coord());
-                        linestring_push(&mut player.trail, boundary_point.to_coord());
-                        linestring_push(&mut player.trail, current_point.to_coord());
-                    } else if let Some(last) = linestring_last(&player.trail) {
-                        let current_coord = current_point.to_coord();
-                        if coord_distance(&current_coord, &last) > TRAIL_POINT_DISTANCE {
-                            linestring_push(&mut player.trail, current_coord);
-                        }
+                        let old_coord = coord! { x: old_x, y: old_y };
+                        let (boundary_point, _) =
+                            find_closest_point_on_territory(&old_coord, &territory_clone);
+                        player.trail_start_point = Some(boundary_point);
+                        linestring_push(&mut player.trail, boundary_point);
+                        linestring_push(&mut player.trail, current_coord);
+                    } else if let Some(last) = linestring_last(&player.trail)
+                        && coord_distance(&current_coord, &last) > TRAIL_POINT_DISTANCE
+                    {
+                        linestring_push(&mut player.trail, current_coord);
                     }
                 }
             }
@@ -1352,17 +1282,19 @@ impl GameState {
                     capturer.wall_budget += gained * WALL_PIXELS_PER_PERCENT;
                 }
 
+                let captured_coords = polygon_to_coords(&captured_area);
                 println!(
                     "[DEBUG] '{}' captured! Now {:.2}%, captured_area has {} points, area={:.1}",
                     capturer.name,
                     capturer.territory,
-                    captured_area.len(),
+                    captured_coords.len(),
                     polygon_area(&captured_area)
                 );
             }
 
             // Skip if captured_area is empty or too small
-            if captured_area.len() < 3 {
+            let captured_coords = polygon_to_coords(&captured_area);
+            if captured_coords.len() < 3 {
                 println!("[DEBUG] Skipping capture processing - captured_area has < 3 points");
                 continue;
             }
@@ -1383,41 +1315,43 @@ impl GameState {
                         continue;
                     }
 
-                    // First check bounding boxes - if they don't overlap, skip expensive polygon operations
-                    let (cap_min_x, cap_max_x, cap_min_y, cap_max_y) =
-                        polygon_bounds(&captured_area);
-                    let other_points = geo_polygon_to_points(&other.territory_polygon);
-                    let (oth_min_x, oth_max_x, oth_min_y, oth_max_y) =
-                        polygon_bounds(&other_points);
+                    // Check if territories overlap using geo's intersection
+                    let intersection_result = captured_area.intersection(&other.territory_polygon);
+                    let intersection_polys: Vec<_> = intersection_result.iter().collect();
 
-                    if cap_max_x < oth_min_x
-                        || oth_max_x < cap_min_x
-                        || cap_max_y < oth_min_y
-                        || oth_max_y < cap_min_y
-                    {
-                        // Bounding boxes don't overlap - no need to process
+                    // Skip if no overlap
+                    if intersection_polys.is_empty() {
                         continue;
                     }
 
-                    // Calculate the actual overlap area using grid sampling
-                    let overlap_area = calculate_overlap_area(&captured_area, &other_points);
-                    use geo::Area;
+                    let overlap_area = intersection_result.unsigned_area();
+                    if overlap_area < 1.0 {
+                        // Negligible overlap (less than 1 square unit) - skip
+                        continue;
+                    }
+
                     let other_area = other.territory_polygon.unsigned_area();
 
-                    // Only process if there's meaningful overlap (more than 0.5% of other's territory)
-                    if overlap_area < other_area * 0.005 {
-                        continue;
-                    }
+                    // Use the largest intersection polygon for subtraction
+                    let subtract_poly = intersection_polys
+                        .iter()
+                        .max_by(|a, b| a.unsigned_area().partial_cmp(&b.unsigned_area()).unwrap())
+                        .cloned()
+                        .unwrap();
 
                     println!(
-                        "[DEBUG] '{}' territory overlaps with capture by {:.1} units ({:.1}% of their territory)",
-                        other.name,
-                        overlap_area,
-                        (overlap_area / other_area) * 100.0
+                        "[DEBUG] '{}' territory overlaps with capture by {:.1} units, subtracting",
+                        other.name, overlap_area
                     );
 
-                    // Subtract the captured area from the other player's territory
-                    match subtract_polygon(&other.territory_polygon, &captured_area) {
+                    // Subtract the intersection from the other player's territory
+                    let player_pos = Some(coord! { x: other.x, y: other.y });
+                    match subtract_territory(
+                        &other.territory_polygon,
+                        subtract_poly,
+                        player_pos,
+                        other.trail_start_point,
+                    ) {
                         None => {
                             // Territory completely consumed
                             kills_by_capture.push((capturer_id.clone(), other_id.clone()));
@@ -1428,33 +1362,25 @@ impl GameState {
                         }
                         Some(remaining) => {
                             let new_area = remaining.unsigned_area();
-                            let remaining_points = geo_polygon_to_points(&remaining);
+                            let remaining_coords = polygon_to_coords(&remaining);
 
-                            // Check if the subtraction actually worked (area decreased)
-                            if new_area < other_area * 0.95 && remaining_points.len() >= 3 {
-                                // If remaining is less than 10% of original, player dies
-                                if new_area < other_area * 0.1 {
-                                    kills_by_capture.push((capturer_id.clone(), other_id.clone()));
-                                    println!(
-                                        "[DEBUG] '{}' lost >90% territory to '{}'!",
-                                        other.name, capturer_name
-                                    );
-                                } else {
-                                    // Update their territory with the subtracted polygon
-                                    other.territory_polygon = remaining;
-                                    other.territory = (new_area / WORLD_AREA) * 100.0;
-                                    other.cleanup_walls_outside_territory();
-                                    println!(
-                                        "[DEBUG] '{}' territory subtracted, now {:.2}% (was {:.2}%)",
-                                        other.name,
-                                        other.territory,
-                                        (other_area / WORLD_AREA) * 100.0
-                                    );
-                                }
-                            } else {
+                            if remaining_coords.len() < 3 || new_area < 100.0 {
+                                // Territory too small to be valid - player dies
+                                kills_by_capture.push((capturer_id.clone(), other_id.clone()));
                                 println!(
-                                    "[DEBUG] Subtraction didn't change '{}' territory significantly",
-                                    other.name
+                                    "[DEBUG] '{}' territory reduced to nothing by '{}'!",
+                                    other.name, capturer_name
+                                );
+                            } else {
+                                // Update their territory
+                                other.territory_polygon = remaining;
+                                other.territory = (new_area / WORLD_AREA) * 100.0;
+                                other.cleanup_walls_outside_territory();
+                                println!(
+                                    "[DEBUG] '{}' territory now {:.2}% (was {:.2}%)",
+                                    other.name,
+                                    other.territory,
+                                    (other_area / WORLD_AREA) * 100.0
                                 );
                             }
                         }
@@ -1520,14 +1446,13 @@ impl GameState {
                 if !player.alive || linestring_len(&player.trail) < MIN_TRAIL_LENGTH_FOR_COLLISION {
                     continue;
                 }
-                let current = Point::new(player.x, player.y);
+                let current = coord! { x: player.x, y: player.y };
                 let trail_coords: Vec<Coord<f32>> = player.trail.coords().cloned().collect();
-                for chord in trail_coords
+                for trail_coord in trail_coords
                     .iter()
                     .take(trail_coords.len().saturating_sub(10))
                 {
-                    let trail_point = Point::new(chord.x, chord.y);
-                    if current.distance_to(&trail_point) < TRAIL_COLLISION_DISTANCE {
+                    if coord_distance(&current, trail_coord) < TRAIL_COLLISION_DISTANCE {
                         deaths.push((id.clone(), "Hit your own trail!".to_string()));
                         break;
                     }
@@ -1543,7 +1468,7 @@ impl GameState {
                 if !hitter.alive {
                     continue;
                 }
-                let current = Point::new(hitter.x, hitter.y);
+                let current = coord! { x: hitter.x, y: hitter.y };
 
                 for trail_owner_id in &player_ids {
                     if hitter_id == trail_owner_id {
@@ -1558,9 +1483,8 @@ impl GameState {
                             continue;
                         }
 
-                        for coord in trail_owner.trail.coords() {
-                            let tp = Point::new(coord.x, coord.y);
-                            if current.distance_to(&tp) < TRAIL_COLLISION_DISTANCE {
+                        for trail_coord in trail_owner.trail.coords() {
+                            if coord_distance(&current, trail_coord) < TRAIL_COLLISION_DISTANCE {
                                 deaths.push((
                                     trail_owner_id.clone(),
                                     format!("Trail hit by {}!", hitter.name),
@@ -1810,7 +1734,7 @@ async fn game_loop(game_state: GameStateArc, clients: Clients, client_states: Cl
                             wall_budget: Some(player.wall_budget),
                             kills: Some(player.kills),
                             trail: Some(player.trail.clone()),
-                            trail_start_point: Some(player.trail_start_point.clone()),
+                            trail_start_point: Some(player.trail_start_point),
                             current_wall: Some(player.current_wall.clone()),
                             walls: Some(player.walls.clone()),
                             territories: Some(player.territories.clone()),
